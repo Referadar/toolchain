@@ -1,0 +1,29 @@
+{
+  "name": "referradar-toolchain",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Open verification and listing-discovery toolchain for Referradar contributors",
+  "license": "MIT",
+  "homepage": "https://referradar.app",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Referadar/toolchain.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Referadar/toolchain/issues"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "verify": "tsx src/cli/verify-url.ts",
+    "discover": "tsx src/cli/discover.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
