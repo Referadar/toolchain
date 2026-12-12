@@ -131,6 +131,42 @@ const MULTI_LABEL_SUFFIXES = new Set([
   "com.bd",
 ]);
 
+/**
+ * 品牌 label 的通用词表。两家不同站的第一 label 相同且是这些词时（如
+ * `tools.com` 与 `tools.io`），不能据此认定同品牌。
+ */
+const GENERIC_BRAND_LABELS = new Set([
+  "tools",
+  "apps",
+  "app",
+  "ai",
+  "free",
+  "get",
+  "my",
+  "the",
+  "web",
+  "site",
+  "online",
+  "tech",
+  "cloud",
+  "media",
+  "news",
+  "hub",
+  "lab",
+  "labs",
+  "pro",
+  "dev",
+  "open",
+  "data",
+  "code",
+  "base",
+  "box",
+  "kit",
+  "run",
+  "link",
+  "links",
+]);
+
 const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
@@ -185,4 +221,29 @@ export function sameSite(a: string, b: string): boolean {
   const right = normalizeDomain(b);
   if (!left || !right) return false;
   return registrableDomain(left) === registrableDomain(right);
+}
+
+/**
+ * 可比较的品牌 label：可注册域名的第一段。过短（<3）或命中通用词表时返回空串，
+ * 让调用方把这类 host 当作「没有可用品牌信号」，而不是把 `app.*`/`tools.*` 误合并。
+ * 阈值取 3 是为了覆盖 `n8n`（n8n.io → app.n8n.cloud）这类真实同品牌短名；
+ * 通用词表已经挡住 `app`/`apps`/`run`/`hub` 这些 3 字母误合并来源。
+ */
+export function brandLabel(host: string): string {
+  const registrable = registrableDomain(host);
+  if (!registrable) return "";
+  const label = registrable.split(".")[0] ?? "";
+  if (label.length < 3) return "";
+  if (GENERIC_BRAND_LABELS.has(label)) return "";
+  return label;
+}
+
+/**
+ * 两个 host 是否同一品牌（如 `notion.so` vs `notion.com`、`n8n.io` vs `n8n.cloud`）。
+ * 只比较第一 label，且要求长度 ≥3 并避开通用词；纯字符串判断，确定性。
+ */
+export function sameBrand(hostA: string, hostB: string): boolean {
+  const left = brandLabel(hostA);
+  if (!left) return false;
+  return left === brandLabel(hostB);
 }

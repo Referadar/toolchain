@@ -84,6 +84,31 @@ const PREFIX_PRICE = String.raw`(${CURRENCY_TOKEN_SOURCE})\s*(${AMOUNT_SOURCE})(
 const SUFFIX_PRICE = String.raw`(${AMOUNT_SOURCE})\s*(${CODE_SOURCE})(${PERIOD_SUFFIX_SOURCE})?`;
 const PRICE_PATTERN = new RegExp(`(?:${PREFIX_PRICE}|${SUFFIX_PRICE})`, "gi");
 
+/**
+ * `$1 per DR point`、`$5 per 1,000 views` 是把单价当数字讲，不是提交费。
+ * 紧跟的计费单位出现时整条观测作废；`per listing`/`per article` 不在其中，
+ * 那两种本来就是目录与客座文章的报价方式。
+ */
+const RATE_UNIT_SOURCE = String.raw`(?:dr|domain\s+rating|points?|visitors?|views?|impressions?|clicks?|sales?|leads?|words?|downloads?|installs?|subscribers?|referrals?|conversions?|signups?)`;
+/** 单位前允许数量：`per 1,000 views`、`per 100 clicks`。 */
+const RATE_SUFFIX = new RegExp(
+  String.raw`^\s*(?:per|a|each|\/)\s*(?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?[km]?)?\s*${RATE_UNIT_SOURCE}\b`,
+  "i",
+);
+
+/** 金额前面是收益口径的动词时同样是分成/佣金，不是价目。 */
+const EARNINGS_PREFIX =
+  /\b(?:earn|earns|earned|earning|payout|payouts|commission|commissions|revenue|bonus|bonuses|reward|rewards)\b[^.!?]{0,24}$/i;
+/** 金额后面跟分成名目（`$49 commission`）也不是价目。 */
+const EARNINGS_SUFFIX =
+  /^\s*(?:commission|commissions|payout|payouts|revenue|bonus|bonuses|reward|rewards|royalt(?:y|ies))\b/i;
+
+/**
+ * 提交费不足 1 美元时几乎总是正文杂项（`$0.99` 促销、评分），不产生观测；
+ * `$0` 例外，它是「有免费档」的证据，由展示层与导入层决定是否使用。
+ */
+const MIN_PAID_AMOUNT_CENTS = 100;
+
 const amountToCents = (rawAmount: string): number | null => {
   const normalized = rawAmount.replace(/,/g, "");
   const [whole = "", fraction = ""] = normalized.split(".");
@@ -108,10 +133,17 @@ const resolveCurrency = (token: string | undefined): string | null => {
 
 /**
  * 抽取页面文本里的价格观测。周期只从紧邻金额/币种的后缀读取；相同
- * `{amountCents, currency, period}` 只保留首次出现。
+ * `{amountCents, currency, period}` 只保留首次出现。按单位计费、收益口径与
+ * 不足 1 美元的金额不算价目。
  */
 export function extractPrices(text: string): PriceObservation[] {
-  const observations: PriceObservation[] = [];
+  return scanPrices(text).map(({ index: _index, ...observation }) => observation);
+}
+
+type PriceScan = PriceObservation & { index: number };
+
+const scanPrices = (text: string): PriceScan[] => {
+  const observations: PriceScan[] = [];
   const seen = new Set<string>();
   PRICE_PATTERN.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -126,13 +158,67 @@ export function extractPrices(text: string): PriceObservation[] {
     if (!rawAmount) continue;
     const amountCents = amountToCents(rawAmount);
     if (amountCents === null) continue;
+    if (amountCents !== 0 && amountCents < MIN_PAID_AMOUNT_CENTS) continue;
+    const after = text.slice(match.index + match[0].length);
+    if (RATE_SUFFIX.test(after) || EARNINGS_SUFFIX.test(after)) continue;
+    if (EARNINGS_PREFIX.test(text.slice(Math.max(0, match.index - 60), match.index))) continue;
     const currency = resolveCurrency(prefixToken ?? suffixCode);
     if (!currency) continue;
     const period = periodFromSuffix(match[3] ?? match[6] ?? "");
     const key = `${amountCents}:${currency}:${period}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    observations.push({ amountCents, currency, period, matchedText: match[0].trim() });
+    observations.push({
+      amountCents,
+      currency,
+      period,
+      matchedText: match[0].trim(),
+      index: match.index,
+    });
   }
   return observations;
+};
+
+/**
+ * 提交页与详情页正文里混着推荐位和同类产品卡片（`Qevra $1 Discord Bot`、
+ * `Certified translations … from $22.95 a page`），它们的金额不是这个站点的价目。
+ * 只有金额前后 90 字符内出现价目/提交词汇的观测才算提交价；没有这种上下文时
+ * 返回 null，让公开面显示 Unknown 而不是一个随机数字（C-050）。
+ */
+const PRICING_CONTEXT = new RegExp(
+  `\\b(?:${[
+    "submi(?:t|ts|tted|ssion|ssions)",
+    "listings?|list\\s+your|add\\s+your",
+    "fees?|prices?|priced|pricing",
+    "plans?|costs?|charges?|billed|billing|checkout",
+    "tiers?|starter|premium|featured|instant|queue",
+    "one[-\\s]?time",
+  ].join("|")})\\b`,
+  "i",
+);
+
+/**
+ * 40 字符够到紧邻的价目词（`plan (`、`listings `、`billed `），又不至于把
+ * 相邻推荐卡片的文案卷进来——窗口放宽到一句话的长度时，侧栏的 `Free …` 会
+ * 替隔壁卡片的 `$1` 作证。
+ */
+const PRICING_CONTEXT_WINDOW = 40;
+
+export function selectSubmissionPrice(text: string): PriceObservation | null {
+  const scans = scanPrices(text);
+  const inContext = scans.filter((scan) => {
+    const from = Math.max(0, scan.index - PRICING_CONTEXT_WINDOW);
+    const to = Math.min(text.length, scan.index + scan.matchedText.length + PRICING_CONTEXT_WINDOW);
+    return PRICING_CONTEXT.test(text.slice(from, to));
+  });
+  // 免费档与付费档并存时，金额要说明付费档；`$0` 只证明有免费档。
+  const paid = inContext.find((scan) => scan.amountCents > 0);
+  const picked = paid ?? inContext[0];
+  if (!picked) return null;
+  return {
+    amountCents: picked.amountCents,
+    currency: picked.currency,
+    period: picked.period,
+    matchedText: picked.matchedText,
+  };
 }

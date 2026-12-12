@@ -7,6 +7,10 @@ directory and resource-page link opportunities. This tree is a generated mirror
 of the Referradar monorepo's pure TypeScript core; it contains no dataset, no
 credentials and no production access.
 
+> This repository is a generated mirror. Do not edit it directly; changes are
+> overwritten on the next sync. Open an issue or PR for discussion, but the
+> change must land upstream in the private monorepo before it can be mirrored.
+
 ## What is open
 
 - `src/core/` — generated, dependency-free TypeScript: HTML anchor extraction,
@@ -18,8 +22,8 @@ credentials and no production access.
   indexability and evidence for a target domain.
 - `src/cli/discover.ts` — offline classifier and HTML parser for listing links,
   submit links and badge links.
-- The CLIs and this README are hand-written; `src/core/**` is generated and must
-  not be edited here.
+- The CLIs and this README are hand-written upstream; `src/core/**` is generated.
+  Do not edit this repository directly — the next sync overwrites it.
 
 Everything in this repository is MIT licensed (see [LICENSE](LICENSE)).
 
@@ -57,8 +61,9 @@ toolchain/
 From the private monorepo, regenerate or check the mirror:
 
 ```bash
-pnpm toolchain:sync     # write toolchain/src/core from apps/backend/src/lib/verify
-pnpm check:toolchain    # fail on drift; does not write
+pnpm toolchain:sync          # write toolchain/src/core from apps/backend/src/lib/verify
+pnpm check:toolchain         # fail on core drift; does not write
+pnpm check:toolchain-mirror  # validate the public tree shape and leak scan
 ```
 
 Standalone (this directory after publishing):
@@ -105,6 +110,9 @@ tool.
 
 ## Contribution rules
 
+- **Public edits are transient.** This repository is overwritten on every sync.
+  PRs are reviewed for discussion, but the change must land upstream first; a
+  merged public-only edit disappears on the next sync.
 - **Candidates only.** PRs may propose URLs, parser fixtures or classifier
   improvements. A merged candidate is still unverified and unpublished.
 - **No auto-publish.** Nothing in this tree writes to the Referradar database or

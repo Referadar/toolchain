@@ -251,6 +251,17 @@ const LISTING_SEGMENTS = new Set([
   "launch",
   "review",
   "reviews",
+  // startup database / profile 型目录（Crunchbase /organization、Wellfound
+  // /company、BetaList /startups）的详情页也是 listing，缺了这些段会被误判成
+  // not_a_listing_page。
+  "organization",
+  "organizations",
+  "company",
+  "companies",
+  "startup",
+  "startups",
+  "profile",
+  "profiles",
 ]);
 
 /** 路径里是否有 listing 段（`/tool/x`、`/item/x`、`/ai/x`…）。 */
@@ -265,7 +276,25 @@ export const hasListingPathSegment = (url: string): boolean => {
   }
 };
 
-/** 给候选 listing 打分：路径里有工具/产品词、层级更深、日期更近的排前面。 */
+const ARTICLE_PATH_SEGMENTS = new Set(["glossary", "encyclopedia", "articles"]);
+const DATE_ARCHIVE_PREFIX = /^\/\d{4}\/\d{2}(?:\/\d{2})?(?:\/|$)/;
+const ARTICLE_EXTENSION = /\.(?:html?|php)$/i;
+const PURE_DATE_SEGMENT = /^(?:\d{4}|\d{1,2}|\d{4}-\d{1,2})$/;
+
+/** 末段像详情页 slug：够长、含连字符或数字，且不是纯日期/文章文件名。 */
+const looksLikeDetailSlug = (segment: string): boolean => {
+  const lowered = segment.toLowerCase();
+  if (lowered.length < 4) return false;
+  if (PURE_DATE_SEGMENT.test(lowered)) return false;
+  if (ARTICLE_EXTENSION.test(lowered)) return false;
+  return lowered.includes("-") || /\d/.test(lowered);
+};
+
+/**
+ * 给候选 listing 打分：详情页形状优先，分类页/日期归档/文章页降权。
+ *
+ * 确定性：同输入同输出，同分按 URL 字典序。
+ */
 export const rankListingCandidates = (
   urls: readonly string[],
   baseUrl: string,
@@ -281,17 +310,52 @@ export const rankListingCandidates = (
       continue;
     }
     const segments = parsed.pathname.split("/").filter(Boolean);
-    let score = segments.length;
+    const last = segments.at(-1) ?? "";
     // 只认整段关键词：`/integration/agora-ai-tools` 里的 slug 不算 `ai` 段。
-    if (hasListingPathSegment(url)) score += 3;
-    if (/\d{4}\/\d{2}/.test(parsed.pathname)) score += 1;
-    if (segments.length < 2) score -= 1;
-    scored.set(url, Math.max(scored.get(url) ?? 0, score));
+    const hasListingSegment = hasListingPathSegment(url);
+    let score = segments.length;
+    if (hasListingSegment) score += 3;
+    if (segments.length >= 3) score += 1;
+    if (segments.length === 1) score -= 3;
+    if (segments.length >= 2 && looksLikeDetailSlug(last)) score += 2;
+    // 日期归档（`/2026/11/27/post.html`）与普通文章页不是 listing。
+    if (DATE_ARCHIVE_PREFIX.test(parsed.pathname)) score -= 4;
+    if (!hasListingSegment && ARTICLE_EXTENSION.test(last)) score -= 3;
+    if (segments.some((segment) => ARTICLE_PATH_SEGMENTS.has(segment.toLowerCase()))) {
+      score -= 3;
+    }
+    const previous = scored.get(url);
+    if (previous === undefined || score > previous) scored.set(url, score);
   }
   return [...scored.entries()]
     .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
     .slice(0, limit)
     .map(([url]) => url);
+};
+
+export interface SampleWaveOptions {
+  samples?: number;
+  waves?: number;
+}
+
+/**
+ * 把已排序候选切成互不重复的采样波，供调用方逐波抓取。
+ *
+ * 默认 5 个样本/波、最多 3 波；候选不足时只返回实际可得的波。
+ */
+export const rankSampleWaves = (
+  urls: readonly string[],
+  baseUrl: string,
+  options: SampleWaveOptions = {},
+): string[][] => {
+  const samples = Math.max(1, Math.floor(options.samples ?? 5));
+  const waves = Math.max(1, Math.floor(options.waves ?? 3));
+  const ranked = rankListingCandidates(urls, baseUrl, Math.max(1, urls.length));
+  const result: string[][] = [];
+  for (let index = 0; index < ranked.length && result.length < waves; index += samples) {
+    result.push(ranked.slice(index, index + samples));
+  }
+  return result;
 };
 
 /** 首页/列表页里的同站 listing 链接，给没有 sitemap 的站点兜底。 */
